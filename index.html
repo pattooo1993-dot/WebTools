@@ -64,12 +64,7 @@
   </section>
 
   <section class="card off" id="s2">
-    <div class="st"><span class="num">2</span>เลือกชิปขับจอ</div>
-    <div class="vars" id="vars"><span class="muted">กำลังโหลดรายการ…</span></div>
-  </section>
-
-  <section class="card off" id="s3">
-    <div class="st"><span class="num">3</span>ใส่รหัสยืนยัน</div>
+    <div class="st"><span class="num">2</span>ใส่รหัสยืนยัน</div>
     <input class="code" id="code" placeholder="XXXX-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false" inputmode="text" maxlength="40">
     <label class="opt"><input type="checkbox" id="erase"> ล้างข้อมูลในบอร์ดทั้งหมดก่อนติดตั้ง</label>
     <button class="go" id="btnGo" type="button" disabled>✅ ตรวจรหัสและติดตั้ง</button>
@@ -98,7 +93,7 @@ const CFG={
   owner:"jameng9",     // เจ้าของ repo ที่เก็บ firmware-service/ และ codes/
   repo:"serviceJMCU",  // ชื่อ repo
   branch:"main",
-  manifest:"https://raw.githubusercontent.com/jameng9/serviceJMCU/main/firmware-service/manifest.json", // ลิงก์ raw ของ firmware-service/manifest.json (ถ้าเว้นว่าง จะสร้างจาก owner/repo/branch)
+  manifest:"https://raw.githubusercontent.com/darkj-th/WRPAwebshop/main/firmware/installer/manifest.json", // manifest ของเฟิร์มแวร์ Installer (มีไฟล์เดียว ไม่ต้องเลือกชิป)
   codesManifest:"https://raw.githubusercontent.com/jameng9/serviceJMCU/main/codes/manifest.json", // ลิงก์ raw ของ codes/manifest.json (ถ้าเว้นว่าง ใช้ค่า verify.manifest ใน manifest Service)
   lineUrl:"",          // ลิงก์เพิ่มเพื่อน LINE (ไม่บังคับ ถ้าใส่จะมีปุ่มเปิด LINE)
   esptool:"0.5.4",
@@ -110,7 +105,7 @@ const host=location.hostname,seg=location.pathname.split("/")[1]||"";
 const owner=CFG.owner||(host.endsWith(".github.io")?host.split(".")[0]:"");
 const repo=CFG.repo||seg;
 const rawUrl=p=>`https://raw.githubusercontent.com/${owner}/${repo}/${CFG.branch}/${p.split("/").map(encodeURIComponent).join("/")}`;
-const MANIFEST_URL=CFG.manifest||(owner&&repo?rawUrl("firmware-service/manifest.json"):"");
+const MANIFEST_URL=CFG.manifest;
 
 const norm=v=>String(v||"").toUpperCase().replace(/[^A-Z0-9]/g,"");
 const pretty=c=>(c.match(/.{1,4}/g)||[]).join("-");
@@ -123,17 +118,15 @@ async function getJson(url){
 }
 const bin=u8=>{let s="";for(let i=0;i<u8.length;i+=0x8000)s+=String.fromCharCode.apply(null,u8.subarray(i,i+0x8000));return s};
 
-const st={manifest:null,variant:-1,transport:null,loader:null,lib:null,busy:false};
+const st={manifest:null,files:null,chipName:"",transport:null,loader:null,lib:null,busy:false};
 const msg=(t,c="")=>{const m=$("#msg");m.textContent=t;m.className=c};
 const log=t=>{const p=$("#log");p.style.display="block";p.textContent+=t+"\n";p.scrollTop=p.scrollHeight};
 const prog=f=>{const b=$("#bar");b.style.display="block";b.firstElementChild.style.width=Math.round(f*100)+"%"};
 function refresh(){
   const conn=!!st.loader;
   $("#s1").classList.toggle("done",conn);
-  $("#s2").classList.toggle("off",!conn||!st.manifest);
-  $("#s3").classList.toggle("off",!conn||st.variant<0);
-  $("#s2").classList.toggle("done",conn&&st.variant>=0);
-  $("#btnGo").disabled=st.busy||!conn||st.variant<0||norm($("#code").value).length<8;
+  $("#s2").classList.toggle("off",!conn||!st.files);
+  $("#btnGo").disabled=st.busy||!conn||!st.files||norm($("#code").value).length<8;
   $("#btnConn").textContent=conn?"ตัดการเชื่อมต่อ":"🔌 เชื่อมต่อพอร์ต USB";
   $("#btnConn").className=conn?"ghost":"";
   $("#btnConn").disabled=st.busy;
@@ -142,31 +135,36 @@ function refresh(){
 /* ---------- LINE ---------- */
 if(CFG.lineUrl){const b=$("#lineBtn");b.href=CFG.lineUrl;b.hidden=false}
 
-/* ---------- โหลด manifest Service + รายการชิป ---------- */
+/* ---------- โหลด manifest (firmware / partitions / boot_app0 / bootloader) ---------- */
+const PARTS=[["bootloader","bootloader"],["partitions","partitions"],["boot_app0","boot_app0"],["firmware","firmware"]];
 async function loadManifest(){
-  const box=$("#vars");
   try{
-    if(!MANIFEST_URL)throw new Error("ยังไม่ได้ตั้งค่า owner/repo ใน CFG ด้านบนของสคริปต์");
+    if(!MANIFEST_URL)throw new Error("ยังไม่ได้ตั้งค่า manifest ใน CFG");
     const m=await getJson(MANIFEST_URL);
-    const vs=(m.variants||[]).filter(v=>(v.files&&v.files.length)||v.url);
-    if(!vs.length)throw new Error("ยังไม่มีไฟล์ใน manifest Service");
-    st.manifest=m;
+    const files=[];
+    for(const [key,role] of PARTS){
+      const f=m[key];
+      if(f&&f.url)files.push({role,name:f.name||key,url:f.url,size:f.size,sha256:f.sha256});
+    }
+    if(!files.some(f=>f.role==="firmware"))throw new Error("manifest ไม่มีไฟล์ firmware");
+    st.manifest=m;st.files=files;
     if(m.version)$("#ver").textContent="v"+m.version;
-    box.innerHTML="";
-    vs.forEach((v,i)=>{
-      const l=document.createElement("label");l.className="var";
-      l.innerHTML='<input type="radio" name="chip"><b></b><small></small>';
-      l.querySelector("b").textContent=v.label||v.chip||("ชุดที่ "+(i+1));
-      l.querySelector("small").textContent="ชิปขับจอ "+(v.chip||"-");
-      l.querySelector("input").onchange=()=>{
-        st.variant=i;
-        box.querySelectorAll(".var").forEach(x=>x.classList.remove("on"));l.classList.add("on");refresh();
-      };
-      box.appendChild(l);
-    });
-    st.list=vs;
-  }catch(e){box.innerHTML="";const s=document.createElement("span");s.className="muted";s.style.color="var(--err)";s.textContent="❌ "+e.message;box.appendChild(s)}
+  }catch(e){msg("❌ โหลดข้อมูลเฟิร์มแวร์ไม่ได้: "+e.message,"err")}
   refresh();
+}
+
+/* ตำแหน่งเขียนไฟล์ขึ้นกับรุ่นชิป (ที่เหลือคงที่: partitions 0x8000, boot_app0 0xE000, firmware 0x10000) */
+function bootloaderAddr(name){
+  const n=String(name||"").toUpperCase();
+  if(/ESP32-?(P4|C5)/.test(n))return 0x2000;
+  if(/ESP32-?(S3|C2|C3|C6|H2)/.test(n))return 0x0;
+  return 0x1000; // ESP32 / ESP32-S2
+}
+function addrOf(role){
+  return role==="bootloader"?bootloaderAddr(st.chipName)
+    :role==="partitions"?0x8000
+    :role==="boot_app0"?0xE000
+    :0x10000;
 }
 
 /* ---------- เชื่อมต่อบอร์ด (esptool-js) ---------- */
@@ -192,6 +190,7 @@ $("#btnConn").onclick=async()=>{
     st.transport=new Transport(port,true);
     st.loader=new ESPLoader({transport:st.transport,baudrate:CFG.baud,romBaudrate:115200,terminal});
     const chip=await st.loader.main();
+    st.chipName=String(chip||"");
     $("#chip").textContent="✓ พบ "+chip;
     msg("");
   }catch(e){
@@ -224,7 +223,7 @@ async function verifyCode(code){
 $("#code").addEventListener("input",e=>{const c=norm(e.target.value).slice(0,32);e.target.value=pretty(c);refresh()});
 $("#code").addEventListener("keydown",e=>{if(e.key==="Enter"&&!$("#btnGo").disabled)$("#btnGo").click()});
 $("#btnGo").onclick=async()=>{
-  const code=norm($("#code").value),v=st.list[st.variant];
+  const code=norm($("#code").value);
   st.busy=true;refresh();$("#log").textContent="";prog(0);
   try{
     msg("กำลังตรวจรหัส…");
@@ -232,8 +231,7 @@ $("#btnGo").onclick=async()=>{
     if(!r.ok){msg(r.expired?"⌛ รหัสนี้หมดอายุแล้ว กรุณาขอรหัสใหม่ทาง LINE":"❌ รหัสไม่ถูกต้อง กรุณาตรวจสอบหรือขอรหัสทาง LINE","err");prog(0);$("#bar").style.display="none";st.busy=false;refresh();return}
     msg("✅ รหัสถูกต้อง — เริ่มดาวน์โหลดไฟล์…","ok");
 
-    const files=(v.files&&v.files.length?v.files:[{address:"0x10000",url:v.url,size:v.size,sha256:v.sha256,name:v.name}])
-      .map(f=>({...f,addr:parseInt(f.address,16)})).sort((a,b)=>a.addr-b.addr);
+    const files=st.files.map(f=>({...f,addr:addrOf(f.role)})).sort((a,b)=>a.addr-b.addr);
     const items=[];
     for(let i=0;i<files.length;i++){
       const f=files[i];
